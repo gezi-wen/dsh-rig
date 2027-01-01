@@ -19,7 +19,7 @@ import { mountRoutes } from '../lib/http/routes.js'
 const OWNER = 'session-4f1c2a9e-8b3d-4c11-9f0a-77e2b6d1c333'
 const OWNER_TITLE = 'DSH 插件实验室开发规划'
 
-function harness({ ownerSessionId = null, running = false } = {}) {
+function harness({ ownerSessionId = null, running = false, ownerRunning = false, extraLabs = [] } = {}) {
   const lab = {
     id: 'lab1',
     name: '实验台 lab1',
@@ -31,16 +31,34 @@ function harness({ ownerSessionId = null, running = false } = {}) {
     ownerSessionId,
     ownerSince: ownerSessionId ? '2026-11-21T10:00:00.000Z' : null,
   }
+  const all = [lab, ...extraLabs]
   const supervisor = {
-    list: () => [lab],
-    get: () => lab,
+    list: () => all,
+    get: (id) => all.find((item) => item.id === id) || null,
     diagnostics: () => ({ labRoot: 'labroot' }),
     uiMode: () => false,
     uiAvailable: async () => ({ available: false, backend: null }),
     subscribe: () => () => {},
     logs: () => ({ entries: [] }),
-    // 真的调用回调：占用判定就在回调里，跳过它等于跳过整条链。
-    mutate: async (_id, fn) => fn(lab),
+    start: async (id) => all.find((item) => item.id === id),
+    stop: async (id) => all.find((item) => item.id === id),
+    restart: async (id) => all.find((item) => item.id === id),
+    destroy: async (id) => ({ id, destroyed: true }),
+    destroyAll: async () => ({ destroyed: all.map((item) => item.id) }),
+    rename: async (id, name) => {
+      const item = all.find((l) => l.id === id)
+      item.name = name
+      return item
+    },
+    transfer: async (id, targetSessionId, { ownerRunning: isRunning }) => {
+      const item = all.find((l) => l.id === id)
+      if (item.ownerSessionId && isRunning) return { ok: false, reason: '原会话正在运行中，等它空闲后再接手' }
+      const conflict = all.find((l) => l.id !== id && l.ownerSessionId === targetSessionId)
+      if (conflict) return { ok: false, reason: '目标会话已持有其他实验室' }
+      item.ownerSessionId = targetSessionId
+      return { ok: true, changed: true, owner: targetSessionId }
+    },
+    mutate: async (id, fn) => fn(all.find((item) => item.id === id)),
     report: async () => ({}),
   }
   let handler = null
@@ -51,6 +69,7 @@ function harness({ ownerSessionId = null, running = false } = {}) {
       versions: { cached: async () => [], remote: async () => ({ versions: [] }) },
       frameSig: 'test-sig',
       titleOf: (id) => (id === OWNER ? OWNER_TITLE : ''),
+      isSessionRunning: (id) => id === OWNER && ownerRunning,
     },
   )
   assert.ok(handler, 'mountRoutes 必须真的注册一个 handler')
@@ -132,22 +151,66 @@ test('路由：GET /events 第一帧快照能回（闭包变量漏传会把整�
   }
 })
 
-test('路由：被别人占着 → 409，拒绝文案里是标题不是 id', async () => {
-  const { handler } = harness({ ownerSessionId: OWNER })
-  const res = fakeRes()
-  const req = fakeReq({
+test('路由：人类面板可操作任意 lab、可改名、可全删', async () => {
+  const { handler, lab } = harness({ ownerSessionId: OWNER, ownerRunning: true })
+  const resStart = fakeRes()
+  const reqStart = fakeReq({
     method: 'POST',
     url: '/dsh-rig/api/labs/lab1',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ action: 'start', sessionId: 'session-ffffffff-0000' }),
   })
-  const done = handler(req, res)
-  req.flush()
-  await done
-  assert.equal(res.status, 409)
-  const payload = JSON.parse(res.body)
-  assert.match(payload.error, /DSH 插件实验室开发规划/u)
-  assert.equal(payload.owner, OWNER, '占用者 id 也要带回去，面板要拿它做比对')
+  const d1 = handler(reqStart, resStart)
+  reqStart.flush()
+  await d1
+  assert.equal(resStart.status, 200)
+  assert.equal(JSON.parse(resStart.body).labs[0].ownerRunning, true)
+
+  const resRename = fakeRes()
+  const reqRename = fakeReq({
+    method: 'POST',
+    url: '/dsh-rig/api/labs/lab1/rename',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: '新名字' }),
+  })
+  const d2 = handler(reqRename, resRename)
+  reqRename.flush()
+  await d2
+  assert.equal(resRename.status, 200)
+  assert.equal(lab.name, '新名字')
+
+  const resAll = fakeRes()
+  const reqAll = fakeReq({ method: 'POST', url: '/dsh-rig/api/labs/destroy-all', headers: { 'content-type': 'application/json' }, body: '{}' })
+  const d3 = handler(reqAll, resAll)
+  reqAll.flush()
+  await d3
+  assert.equal(resAll.status, 200)
+  assert.deepEqual(JSON.parse(resAll.body).result.destroyed, ['lab1'])
+})
+
+test('路由：POST /labs/:id/transfer 原会话运行中拒 409，目标已占用拒 409，空闲放行', async () => {
+  const busy = harness({ ownerSessionId: OWNER, ownerRunning: true })
+  const r1 = fakeRes()
+  const q1 = fakeReq({ method: 'POST', url: '/dsh-rig/api/labs/lab1/transfer', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ targetSessionId: 'session-free' }) })
+  const p1 = busy.handler(q1, r1); q1.flush(); await p1
+  assert.equal(r1.status, 409)
+  assert.match(JSON.parse(r1.body).error, /运行中/u)
+
+  const idle = harness({
+    ownerSessionId: OWNER,
+    ownerRunning: false,
+    extraLabs: [{ id: 'lab2', name: '二号', ownerSessionId: 'session-taken', status: 'created' }],
+  })
+  const r2 = fakeRes()
+  const q2 = fakeReq({ method: 'POST', url: '/dsh-rig/api/labs/lab1/transfer', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ targetSessionId: 'session-taken' }) })
+  const p2 = idle.handler(q2, r2); q2.flush(); await p2
+  assert.equal(r2.status, 409)
+
+  const r3 = fakeRes()
+  const q3 = fakeReq({ method: 'POST', url: '/dsh-rig/api/labs/lab1/transfer', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ targetSessionId: 'session-free' }) })
+  const p3 = idle.handler(q3, r3); q3.flush(); await p3
+  assert.equal(r3.status, 200)
+  assert.equal(idle.lab.ownerSessionId, 'session-free')
 })
 
 test('路由：缺 x-dsh-rig 头一律 403（防别的网页顺手打你的实验室）', async () => {

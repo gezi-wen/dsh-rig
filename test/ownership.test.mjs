@@ -7,8 +7,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { canDrive, claimOwner, releaseOwner } from '../lib/lab/ownership.js'
-import { DRIVE_ACTIONS, guardDrive, isDriveAction, shortSession, takenMessage } from '../lib/lab/drive-guard.js'
+import { canCreateForSession, canDrive, claimOwner, findLabByOwner, normalizeLabName, releaseOwner, transferOwner } from '../lib/lab/ownership.js'
+import { DRIVE_ACTIONS, guardAgentAccess, guardDrive, isDriveAction, shortSession, takenMessage } from '../lib/lab/drive-guard.js'
 import { createTitleLookup } from '../lib/lab/session-title.js'
 
 test('无主：先到先得', () => {
@@ -175,4 +175,49 @@ test('标题查询：没有 sessionTitle 服务时，自己从会话事件里折
   // 事件里没有标题 → 空串，调用方退回短 id
   const noTitle = { get: (key) => (key === 'sessions' ? { get: () => ({ snapshotEvents: () => [{ type: 'user/message' }] }) } : null) }
   assert.equal(createTitleLookup(noTitle)('abc'), '')
+})
+
+// ── 一对一绑定 / 命名 / 人类接手转移 / 智能体严格权限 ───────────────────
+
+test('一对一：同一会话不能新建第二台实验室', () => {
+  const labs = [{ id: 'lab1', name: '实验一', ownerSessionId: 'session-a' }]
+  assert.equal(findLabByOwner(labs, 'session-a')?.id, 'lab1')
+  assert.equal(findLabByOwner(labs, 'session-b'), null)
+  assert.equal(canCreateForSession(labs, 'session-a').ok, false)
+  assert.equal(canCreateForSession(labs, 'session-b').ok, true)
+  assert.equal(normalizeLabName('  测试台  ', '默认'), '测试台')
+  assert.equal(normalizeLabName('   ', '默认'), '默认')
+  assert.equal(normalizeLabName('a'.repeat(50)).length, 40)
+})
+
+test('转移归属：原会话空闲且目标会话空闲才放行，且清空 pid', () => {
+  const lab1 = { id: 'lab1', name: '实验一', ownerSessionId: 'session-a', pid: 1234, pidStartedAt: 't' }
+  const lab2 = { id: 'lab2', name: '实验二', ownerSessionId: 'session-b', pid: null }
+  const labs = [lab1, lab2]
+
+  const busy = transferOwner(labs, lab1, 'session-c', { ownerRunning: true })
+  assert.equal(busy.ok, false)
+  assert.match(busy.reason, /运行中/u)
+  assert.equal(lab1.ownerSessionId, 'session-a')
+
+  const conflict = transferOwner(labs, lab1, 'session-b', { ownerRunning: false })
+  assert.equal(conflict.ok, false)
+  assert.equal(conflict.conflictLabId, 'lab2')
+  assert.equal(lab1.ownerSessionId, 'session-a')
+
+  const ok = transferOwner(labs, lab1, 'session-c', { ownerRunning: false, now: new Date('2027-01-01T00:00:00.000Z') })
+  assert.equal(ok.ok, true)
+  assert.equal(ok.changed, true)
+  assert.equal(lab1.ownerSessionId, 'session-c')
+  assert.equal(lab1.pid, null)
+  assert.equal(lab1.pidStartedAt, null)
+})
+
+test('智能体严格权限：只能操作自己名下的 lab，没有 force 逃生门', () => {
+  const own = { id: 'lab1', name: 'A 的台子', ownerSessionId: 'session-a' }
+  const unowned = { id: 'lab2', name: '无主台子', ownerSessionId: null }
+  assert.equal(guardAgentAccess(own, 'session-a').allow, true)
+  assert.equal(guardAgentAccess(own, 'session-b', { force: true }).allow, false)
+  assert.equal(guardAgentAccess(unowned, 'session-a').allow, false)
+  assert.equal(guardAgentAccess(own, '').allow, false)
 })

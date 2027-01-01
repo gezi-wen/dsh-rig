@@ -170,3 +170,29 @@ test('落盘：写完不留锁文件，也不留临时文件', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('合并：显式 deletedIds 真删除（盘上和内存里都剔除）', () => {
+  const disk = { schemaVersion: 1, labs: [lab('lab1', 'host-a'), lab('lab2', 'host-a')] }
+  const ours = { schemaVersion: 1, labs: [lab('lab1', 'host-b'), lab('lab3', 'host-b')] }
+  const merged = mergeStates(disk, ours, ['lab1', 'lab3'])
+  assert.deepEqual(merged.labs.map((l) => l.id), ['lab2'])
+  assert.equal(disk.labs.length, 2, '不改入参')
+})
+
+test('落盘：deletedIds 真删除后不会再被其他合并写回', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-rig-merge-del-'))
+  const file = join(root, 'labs.json')
+  try {
+    const a = new LabStateStore({ file })
+    const b = new LabStateStore({ file })
+    await a.save({ schemaVersion: 1, labs: [lab('lab1', 'host-a'), lab('lab2', 'host-a')] })
+    const afterDel = await b.save({ schemaVersion: 1, labs: [lab('lab2', 'host-b')] }, { deletedIds: ['lab1'] })
+    assert.deepEqual(afterDel.labs.map((l) => l.id), ['lab2'])
+    const onDisk = JSON.parse(await readFile(file, 'utf8'))
+    assert.deepEqual(onDisk.labs.map((l) => l.id), ['lab2'])
+    const reloaded = await a.load()
+    assert.deepEqual(reloaded.state.labs.map((l) => l.id), ['lab2'])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -2,7 +2,7 @@
 
 > 2026-11-24 定。本文件是**施工计划**，不是愿望清单：每一版都写清改动落到哪个文件、怎么验收、失败怎么退。
 > 面板版式与交互仍在 `DESIGN.md`；本文件只管「下一个版本要动什么」。
-> 2026-12-21：新增文末第九节「多实例 · 会话 ↔ lab 一对一」（需求已定，施工方案待设计）。
+> 2026-12-21：新增文末第九节「多实例 · 会话 ↔ lab 一对一」（需求已定，2027-01-01 补施工方案并落地源码，版本号未升）。
 
 ## 零、四条已定决策
 
@@ -317,9 +317,44 @@ input  { type: 'mouse'|'key'|'wheel', x, y, button, key, delta }
 - 新版是**全部 lab 的总览**：每条有名字、id、归属会话（标题/短 id）、状态、端口；人对每条可操作（启停、打开、装/卸插件、改名、删除），以及接手（改归属）和删除全部。
 - 版式与交互待设计；出稿后补进本节。
 
-### 待补（设计时定）
+### 施工方案（2027-01-01 定稿，目标版本 0.10.0 · 暂未升 `package.json`）
 
-- 版本号、文件级改动清单、验收标准、回滚方案。
-- `plugin_lab` 的动作表随之调整：去掉/收紧 `force`；补「创建时给名字」「改名」；删除只认自己。
-- `plugin_lab list` 对别的会话的 lab 是「只读可见」还是「不返回」——还没定（操作权限已定：只能动自己的）。
-- 「会话非运行中」用哪个字段判（会话有没有在跑的 turn）。
+#### 已定边界
+
+1. **`plugin_lab` 动作表调整**：
+   - 去掉 `force` 参数（智能体无接手权限）。
+   - 新增 `rename` 动作（参数 `name`，最长 40 字）。
+   - `create` 强制一对一：若当前 `sessionId` 已持有 lab，直接拒绝并提示其已有 lab。
+   - `list` 仅返回**当前会话名下**的 lab；其余单台操作（`status` / `logs` / `report` / `install` / `uninstall` / `plugins` / `bridge` / `send` / `events` / `start` / `stop` / `restart` / `destroy` / `rename`）省略 `id` 时默认取本会话那台，显式传了他人 `id` 一律拒绝（`guardAgentAccess`）。
+   - `lab_ui` 同步去掉 `force`，仅允许操作本会话名下 lab。
+2. **「会话非运行中」判定**：新增 `lib/lab/session-status.js`，安全读取 `ctx.get('agents')?.get(sessionId)`：无活句柄视为非运行；有句柄时优先读 `agent.running` / `agent.session.running`，否则判 `agent.status !== 'idle' && agent.status !== 'stopped'`。面板同时用 `useSessions` 状态辅助展示。
+3. **真删除语义**：不升 `labs.json` 的 `schemaVersion`（保持 `1` 以保回滚安全）。`mergeStates(disk, ours, deletedIds)` 与 `LabStateStore.save(ours, { deletedIds })` 在 `labs.json.lock` 内显式剔除 `deletedIds`，避免已被删掉的记录在合并时被写回；`supervisor.destroy(id)` 传 `deletedIds: [id]`，`supervisor.destroyAll()` 传全部待删 id。
+4. **命名与改归属**：
+   - `create({ name, ownerSessionId })` 支持建时命名并绑定归属。
+   - `rename(id, name)` / `POST /labs/:id/rename`：人可改任意一条，智能体只能改自己名下。
+   - `transfer(id, targetSessionId, { ownerRunning })` / `POST /labs/:id/transfer`（`/claim` 同义兼容）：仅人类面板权限；原会话运行中拒绝（409）；目标会话已持有其他 lab 拒绝（409，一对一）；成功时清空旧 `pid` / `pidStartedAt`。
+5. **面板重设计（`lib/client.js` ≤ 620 行）**：
+   - 移除未使用的 iframe 样式，将 `view.labs[0]` 替换为**全部 lab 总览列表**。
+   - 每条展示名字、id、归属会话（标题/短 id + `本会话` / `会话运行中`）、状态、端口；每条支持启停、右栏打开、浏览器打开、重启、改名（内联编辑）、接手/改归属（原会话空闲时可选空闲目标会话）、单条确认销毁。
+   - 顶栏提供「新建」（当前会话已持有 lab 时禁用）与「删除全部」（两步确认）；选中某台 lab 后在下方展开其内存上限、插件管理与日志区。
+
+#### 文件级改动清单
+
+| 文件 | 改动 |
+| --- | --- |
+| `lib/lab/merge.js` | `mergeStates(disk, ours, deletedIds)` 支持锁内显式删除 |
+| `lib/lab/state-store.js` | `save(ours, { deletedIds })` 透传 `deletedIds` |
+| `lib/lab/ownership.js` | 新增 `findLabByOwner` / `normalizeLabName` / `canCreateForSession` / `transferOwner` |
+| `lib/lab/drive-guard.js` | 新增 `guardAgentAccess`（严格本人，无 `force`） |
+| `lib/lab/session-status.js` | 新增会话运行态只读查询适配器 |
+| `lib/lab/supervisor.js` | `create` 绑主与一对一校验、`rename`、`transfer`、`destroy` 真删、`destroyAll` |
+| `lib/index.js` | 注入 `isSessionRunning` 到路由层 |
+| `lib/http/routes.js` | 输出 `ownerRunning`；人类面板开放全部 lab 操作 + `/rename` + `/transfer` + `/labs/destroy-all` |
+| `lib/tools/lab-tool.js` / `lib/tools/lab-ui-tool.js` | 去 `force`、加 `rename`、`list`/操作严格限本会话 |
+| `lib/client.js` | 全部 lab 总览面板、内联改名、改归属、单删与全删、修复已装插件文案空插值 |
+| `test/{merge,ownership,routes,multi-instance}.test.mjs` | 补真删除、一对一、改名、改归属、权限矩阵与结构守卫验证 |
+
+#### 验收与回滚
+
+- **验收**：`npm test`（含 6 条结构守卫）、`npm run check:client`、`npm run check:host` 全绿；覆盖真删除不复活、一对一创建/转移冲突、运行中拒绝接手、智能体跨会话隔离、人类面板全操作路由。
+- **回滚**：因 `labs.json` 保持 `schemaVersion: 1`，直接退回 `0.9.0` 仍可读盘上记录（退回后仅恢复旧的 `view.labs[0]` 与 `mergeStates` 只增不删行为）。
