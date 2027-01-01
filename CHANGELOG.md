@@ -3,6 +3,21 @@
 本项目的所有重要改动都会记在这里。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)。
 
+## [0.10.0] - 2027-01-01
+
+### Added
+
+- **多实例：会话 ↔ 实验室一对一**。每个会话至多拥有一个 lab；右栏面板改为所有 lab 的总览并标注归属，支持命名与真正删除（修复 `mergeStates` 只增不删与面板只认 `view.labs[0]`）。智能体只能管理自己会话名下的 lab，人可以在面板里接手/转移。
+- 内桥 `/bridge/send` 接受可选 `preset`，在新会话的 `followup` 之前选择 agent preset（锁定会话回 409）。
+
+### Fixed
+
+- 桥在恢复旧会话时通过 `setup` 重新挂载 agent preset，不再在恢复后退回默认工具集。
+
+### Tests
+
+- 新增多实例、归属转移、权限与桥 preset/恢复回归测试。
+
 ## [0.9.0] - 2026-11-27
 
 ### Added
