@@ -227,3 +227,96 @@ test('bridge: POST /bridge/send without preset skips select and sends followup',
   assert.equal(selected, false)
   assert.equal(sent?.content?.[0]?.text, 'ping')
 })
+
+test('bridge: POST /bridge/send passes setup to resume and remounts persisted preset', async () => {
+  const mounted = []
+  let resumeOpts = null
+  const session = {
+    meta: { agentPreset: 'my-preset' },
+    seq: 0,
+    eventAt: () => null,
+    snapshotEvents: () => [],
+  }
+  const handler = mountBridge({
+    onResume: async (opts) => {
+      resumeOpts = opts
+      assert.equal(typeof opts.setup, 'function', 'resume must receive setup hook')
+      const agentCtx = { session }
+      await opts.setup(agentCtx)
+      return {
+        agent: {
+          id: opts.resumeSessionId,
+          status: 'idle',
+          session,
+          followup() {},
+          whenIdle: async () => {},
+        },
+      }
+    },
+    agentPresets: {
+      mount: async (agentCtx, presetId) => {
+        mounted.push([agentCtx.session.meta.agentPreset, presetId])
+      },
+    },
+  })
+  const res = fakeRes()
+  await handler(fakeReq({ method: 'POST', url: '/bridge/send', body: { sessionId: 's-resumed', text: 'after restart' } }), res)
+  assert.equal(res.status, 200)
+  assert.equal(res.json.resumed, true)
+  assert.equal(resumeOpts.resumeSessionId, 's-resumed')
+  assert.deepEqual(mounted, [['my-preset', 'my-preset']])
+})
+
+test('bridge: GET /bridge/events passes setup to resume and reads preset from events', async () => {
+  const mounted = []
+  let seenResumeId = null
+  const session = {
+    seq: 1,
+    eventAt: (seq) => (seq === 0 ? { type: 'agent-preset/selected', data: { presetId: 'ev-preset' } } : null),
+    snapshotEvents: () => [{ type: 'agent-preset/selected', data: { presetId: 'ev-preset' } }],
+  }
+  const handler = mountBridge({
+    onResume: async (opts) => {
+      seenResumeId = opts.resumeSessionId
+      assert.equal(typeof opts.setup, 'function', 'events resume must receive setup hook')
+      await opts.setup({ session })
+      return { agent: { id: opts.resumeSessionId, session } }
+    },
+    agentPresets: {
+      mount: async (_agentCtx, presetId) => {
+        mounted.push(presetId)
+      },
+    },
+  })
+  const res = fakeRes()
+  await handler(fakeReq({ method: 'GET', url: '/bridge/events?sessionId=s-ev&limit=10' }), res)
+  assert.equal(res.status, 200)
+  assert.equal(seenResumeId, 's-ev')
+  assert.deepEqual(mounted, ['ev-preset'])
+  assert.equal(res.json.total, 1)
+})
+
+test('bridge: resume works cleanly when agentPresets service is missing', async () => {
+  let resumeOpts = null
+  const handler = mountBridge({
+    onResume: async (opts) => {
+      resumeOpts = opts
+      return {
+        agent: {
+          id: opts.resumeSessionId,
+          status: 'idle',
+          session: { seq: 0, eventAt: () => null },
+          followup() {},
+          whenIdle: async () => {},
+        },
+      }
+    },
+    agentPresets: undefined,
+  })
+  const res = fakeRes()
+  await handler(fakeReq({ method: 'POST', url: '/bridge/send', body: { sessionId: 's-bare', text: 'hi' } }), res)
+  assert.equal(res.status, 200)
+  assert.equal(res.json.resumed, true)
+  assert.equal(resumeOpts.resumeSessionId, 's-bare')
+  assert.equal(resumeOpts.setup, undefined)
+})

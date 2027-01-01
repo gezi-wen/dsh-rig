@@ -18,5 +18,6 @@
 ## `preset` 说明（0.0.3）
 
 - 传了非空 `preset` 时，在 `agent.followup(...)` **之前**调用 `ctx.get('agentPresets').select(agent, preset)`。
+- 恢复磁盘会话时（`/bridge/send` 与 `/bridge/events`），通过 `agents.resume({ resumeSessionId, setup })` 在 `setup` 中读取原会话的 `agentPreset` 元数据或事件并调用 `agentPresets.mount` 重挂预设。
 - 该接口只接受尚未开过轮次的会话；若已锁定（如 `agent-preset/locked`）或 `agentPresets` 未就绪，原样返回 `409` 且不投递消息。
 - 注意：`plugin_lab action='bridge'` 默认从已安装的 `dsh-rig` 包目录安装桥插件；本地未发版改动需用 `file:` 路径显式安装并重启实验室。
