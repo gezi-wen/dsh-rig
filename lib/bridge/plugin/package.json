@@ -1,8 +1,8 @@
 {
   "name": "dsh-rig-bridge",
-  "version": "0.0.1",
+  "version": "0.0.3",
   "private": true,
   "type": "module",
   "main": "host.js",
-  "description": "Probe: report the agents service shape inside a rig lab"
+  "description": "In-lab bridge plugin for dsh-rig: /bridge/send (with optional preset), /bridge/events, /bridge/health, /bridge/shape"
 }
